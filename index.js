@@ -2,6 +2,7 @@ require("dotenv").config({ path: ".env.local" });
 const express = require("express");
 const cors = require("cors");
 const jwt = require("jsonwebtoken");
+const bcrypt = require("bcrypt");
 const { MongoClient, ServerApiVersion } = require("mongodb");
 
 const app = express();
@@ -42,66 +43,79 @@ const verifyToken = (req, res, next) => {
   }
 };
 
-async function run() {
+let usersCollection;
+
+async function connectDB() {
   try {
-    // Connect the client to the server	(optional starting in v4.7)
     await client.connect();
-    // Send a ping to confirm a successful connection
-
     const database = client.db("Authusers");
-    const usersCollection = database.collection("users");
-
-
-    app.post("/register", async (req, res) => {
-      const { name, email, password } = req.body;
-
-      const isExist = await usersCollection.findOne({ email });
-
-      if (isExist) {
-        return res.status(300).send({ message: "User already exists" });
-      }
-
-      const result = await usersCollection.insertOne({
-        name,
-        email,
-        password,
-        role: "user",
-        createdAt: new Date(),
-      });
-
-      const token = jwt.sign({ email }, process.env.JWT_SECRET, { expiresIn: "1h" });
-      res.status(201).send({ message: "User registered",token});
-    });
-
-    app.post("/login", async (req, res) => {
-      const { email, password } = req.body;
-      const user = await usersCollection.findOne({ email });
-      if (!user) {
-        return res.status(200).send("User not found");
-      }
-
-      if (user.password !== password) {
-        return res.status(200).send("Wrong password");
-      }
-      const token = jwt.sign({ email }, process.env.JWT_SECRET, { expiresIn: "1h" });
-      res.send({ message: "Login successful", token });
-    });
-
-    app.get("/user/profile", verifyToken, async (req, res) => {
-      const { email } = req.user;
-      console.log("profile");
-
-      const user = await usersCollection.findOne({ email });
-
-      res.status(200).send({
-        user,
-      });
-    });
-
-    app.listen(5000, () => {
-      console.log("Server running on port 5000");
-    });
-  } finally {
+    usersCollection = database.collection("users");
+  } catch (error) {
+    console.error("Database connection error:", error);
   }
 }
-run().catch(console.dir);
+
+connectDB();
+
+app.get("/", (req, res) => {
+  res.send("Server is running");
+});
+
+app.post("/register", async (req, res) => {
+  const { name, email, password } = req.body;
+
+  const isExist = await usersCollection.findOne({ email });
+
+  if (isExist) {
+    return res.status(300).send({ message: "User already exists" });
+  }
+
+  const hashedPassword = await bcrypt.hash(password, 10);
+
+  await usersCollection.insertOne({
+    name,
+    email,
+    password: hashedPassword,
+    role: "user",
+    createdAt: new Date(),
+  });
+
+  const token = jwt.sign({ email }, process.env.JWT_SECRET, { expiresIn: "1h" });
+  res.status(201).send({ message: "User registered", token });
+});
+
+app.post("/login", async (req, res) => {
+  const { email, password } = req.body;
+  const user = await usersCollection.findOne({ email });
+  if (!user) {
+    return res.status(200).send("User not found");
+  }
+
+  const isPasswordValid = await bcrypt.compare(password, user.password);
+  if (!isPasswordValid) {
+    return res.status(200).send("Wrong password");
+  }
+  const token = jwt.sign({ email }, process.env.JWT_SECRET, { expiresIn: "1h" });
+  res.send({ message: "Login successful", token });
+});
+
+app.get("/user/profile", verifyToken, async (req, res) => {
+  const { email } = req.user;
+
+  const user = await usersCollection.findOne({ email }, { projection: { password: 0, _id: 0 } });
+
+  res.status(200).send({
+    user,
+  });
+});
+
+// For local development
+if (process.env.NODE_ENV !== "production") {
+  const PORT =5000;
+  app.listen(PORT, () => {
+    console.log(`Server running on port ${PORT}`);
+  });
+}
+
+// Export for Vercel
+module.exports = app;
